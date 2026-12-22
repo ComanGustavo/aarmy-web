@@ -135,7 +135,7 @@
                         : `Hola ${s.nombre || ''}, AARMY te recuerda que tu cuota ha vencido.`;
 
                     const telefonoLimpio = (s.telefono || '').replace(/\D/g, '');
-                    const urlWa = "https://wa.me" + telefonoLimpio + "?text=" + encodeURIComponent(mensajeWa);
+                    const urlWa = "https://wa.me" + String.fromCharCode(47) + "549" + telefonoLimpio + "?text=" + encodeURIComponent(mensajeWa);
                     const btnWhatsapp = '<a href="' + urlWa + '" target="_blank" class="btn btn-outline-success btn-sm" title="Enviar WhatsApp"><i class="bi bi-whatsapp"></i></a>';
                     const tr = document.createElement("tr");
                     tr.innerHTML = `
