@@ -121,7 +121,7 @@
                             <th>Ingreso</th>
                             <th>Monto</th>
                             <th>Estado</th>
-                            <th>Salud</th>
+                            <th>Pagos</th>
                             <th class="text-center">Acciones</th>
                         </tr>
                     </thead>
@@ -146,79 +146,343 @@
         });
     </script>
 
-    <script type="module">
-        import { db } from './conexion.js';
-        import { collection, getDocs, deleteDoc, doc } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
-        function estaAlDia(fechaIngreso) {
-            if (!fechaIngreso) return true;
-            const ingreso = new Date(fechaIngreso + "T00:00:00");
-            const hoy = new Date();
-            const dias = Math.floor((hoy - ingreso) / (1000 * 60 * 60 * 24));
-            return dias <= 30;
+<script type="module">
+    import { db } from './conexion.js';
+    import {
+        collection,
+        getDocs,
+        deleteDoc,
+        doc,
+        updateDoc
+    } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+
+
+
+    function obtenerPeriodoActual() {
+        const hoy = new Date();
+
+        return `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, "0")}`;
+    }
+
+    function sumarMeses(periodo, cantidad) {
+        const [anio, mes] = periodo.split("-").map(Number);
+        const fecha = new Date(anio, mes - 1 + cantidad, 1);
+
+        return `${fecha.getFullYear()}-${String(fecha.getMonth() + 1).padStart(2, "0")}`;
+    }
+
+    function nombreMes(periodo) {
+        const [anio, mes] = periodo.split("-").map(Number);
+
+        return new Date(anio, mes - 1, 1).toLocaleDateString("es-AR", {
+            month: "long",
+            year: "numeric"
+        });
+    }
+
+    function formatearFecha(fecha) {
+        if (!fecha) return "";
+
+        const partes = String(fecha).split("T")[0].split("-");
+
+        if (partes.length !== 3) return fecha;
+
+        return `${partes[2]}/${partes[1]}/${partes[0]}`;
+    }
+
+    // Períodos anteriores al mes actual que todavía no se pagaron.
+    function obtenerPeriodosPendientes(socio) {
+        const inicio = socio.periodoInicioControl;
+        const actual = obtenerPeriodoActual();
+        const pagados = socio.periodosPagados || [];
+
+        if (!inicio || inicio >= actual) return [];
+
+        const pendientes = [];
+        let periodo = inicio;
+
+        while (periodo < actual) {
+            if (!pagados.includes(periodo)) {
+                pendientes.push(periodo);
+            }
+
+            periodo = sumarMeses(periodo, 1);
         }
 
-        async function cargarSocios() {
-            const tbody = document.getElementById("lista-socios");
-            try {
-                const querySnapshot = await getDocs(collection(db, "clientes"));
-                tbody.innerHTML = "";
+        return pendientes;
+    }
 
-                if (querySnapshot.empty) {
-                    tbody.innerHTML = '<tr><td colspan="7" class="text-center text-secondary py-4">No hay socios registrados todavía.</td></tr>';
+    // La cuota vence al finalizar el mes siguiente al período utilizado.
+    function estaVencida(socio) {
+    const pendientes = obtenerPeriodosPendientes(socio);
+    const limiteVencido = sumarMeses(obtenerPeriodoActual(), -1);
+
+    return pendientes.includes(limiteVencido);
+}
+
+    function generarHistorial(socio) {
+        const actual = obtenerPeriodoActual();
+        const pagados = socio.periodosPagados || [];
+        const inicio = socio.periodoInicioControl;
+
+        let html = `
+            <tr class="fila-historial">
+                <td colspan="7" class="p-3" style="background:#252525;">
+                    <strong class="text-danger">
+                        <i class="bi bi-clock-history"></i>
+                        HISTORIAL DE PAGOS - ÚLTIMOS 6 MESES
+                    </strong>
+                    <div class="mt-3">
+        `;
+
+        for (let i = 5; i >= 0; i--) {
+            const periodo = sumarMeses(actual, -i);
+
+            let estado = "SIN REGISTRO";
+            let color = "secondary";
+
+            if (periodo < inicio) {
+                estado = "FUERA DE CONTROL";
+            } else if (pagados.includes(periodo)) {
+                estado = "PAGADO";
+                color = "success";
+            } else if (periodo === actual) {
+                estado = "MES EN CURSO";
+            } else if (periodo <= sumarMeses(actual, -1)) {
+                estado = "VENCIDA";
+                color = "danger";
+            } else {
+                estado = "A PAGAR";
+                color = "warning";
+            }
+
+            html += `
+                <div class="d-flex justify-content-between align-items-center border-bottom border-secondary py-2">
+                    <span class="text-white text-capitalize">${nombreMes(periodo)}</span>
+                    <span class="badge bg-${color}">${estado}</span>
+                </div>
+            `;
+        }
+
+        html += `
+                    </div>
+                </td>
+            </tr>
+        `;
+
+        return html;
+    }
+
+    async function cargarSocios() {
+        const tbody = document.getElementById("lista-socios");
+
+        try {
+            const querySnapshot = await getDocs(collection(db, "clientes"));
+            tbody.innerHTML = "";
+
+            if (querySnapshot.empty) {
+                tbody.innerHTML = `
+                    <tr>
+                        <td colspan="7" class="text-center text-secondary py-4">
+                            No hay socios registrados todavía.
+                        </td>
+                    </tr>
+                `;
+                return;
+            }
+
+            for (const documento of querySnapshot.docs) {
+                const s = documento.data();
+                const id = documento.id;
+
+                // Inicialización de socios anteriores.
+                // No se modifica ningún dato personal.
+                const cambios = {};
+
+                if (!s.periodoInicioControl) {
+                    const periodoIngreso = s.fechaIngreso
+                        ? s.fechaIngreso.substring(0, 7)
+                        : obtenerPeriodoActual();
+
+                    cambios.periodoInicioControl = periodoIngreso;
+                    s.periodoInicioControl = periodoIngreso;
+                }
+
+                if (!Array.isArray(s.periodosPagados)) {
+                    cambios.periodosPagados = [];
+                    s.periodosPagados = [];
+                }
+
+                if (Object.keys(cambios).length > 0) {
+                    await updateDoc(doc(db, "clientes", id), cambios);
+                }
+
+                const vencida = estaVencida(s);
+
+                const estadoBadge = vencida
+                    ? '<span class="badge bg-danger">VENCIDA</span>'
+                    : '<span class="badge bg-success">AL DÍA</span>';
+
+                const mensajeWa = vencida
+                    ? `Hola ${s.nombre || ''}, AARMY te recuerda que tu cuota ha vencido.`
+                    : `Hola ${s.nombre || ''}, te escribimos desde AARMY.`;
+
+                const telefonoLimpio = (s.telefono || "").replace(/\D/g, "");
+
+                const urlWa = "https://wa.me/549" +
+                    telefonoLimpio +
+                    "?text=" +
+                    encodeURIComponent(mensajeWa);
+
+                const btnWhatsapp = `
+                    <a href="${urlWa}" target="_blank"
+                       class="btn btn-outline-success btn-sm"
+                       title="Enviar WhatsApp">
+                        <i class="bi bi-whatsapp"></i>
+                    </a>
+                `;
+
+                const btnPago = `
+                    <button class="btn btn-outline-success btn-sm btn-pagado"
+                        data-id="${id}" title="Registrar pago">
+                        <i class="bi bi-cash-coin"></i> PAGADO
+                    </button>
+                `;
+
+                const tr = document.createElement("tr");
+
+                tr.innerHTML = `
+                    <td class="fw-bold">
+                        <button class="btn btn-link text-dark fw-bold p-0 text-decoration-none btn-historial"
+                            data-id="${id}">
+                            ${s.nombre || ""}
+                            <i class="bi bi-chevron-down small"></i>
+                        </button>
+                    </td>
+                    <td>${s.telefono || ""}</td>
+                    <td>${formatearFecha(s.fechaIngreso)}</td>
+                    <td>$${s.montoAPagar || 0}</td>
+                    <td>${estadoBadge}</td>
+                    <td>${btnPago}</td>
+                    <td class="text-center">
+                        <div class="btn-group">
+                            ${btnWhatsapp}
+                            <a href="formulario.html?id=${id}"
+                               class="btn btn-outline-warning btn-sm"
+                               title="Editar">
+                                <i class="bi bi-pencil"></i>
+                            </a>
+                            <button class="btn btn-outline-danger btn-sm btn-eliminar"
+                                data-id="${id}" title="Eliminar">
+                                <i class="bi bi-trash"></i>
+                            </button>
+                        </div>
+                    </td>
+                `;
+
+                tbody.appendChild(tr);
+            }
+
+        } catch (error) {
+            console.error("Error al cargar socios:", error);
+
+            tbody.innerHTML = `
+                <tr>
+                    <td colspan="7" class="text-center text-danger py-4">
+                        Error al conectar con Firebase.
+                    </td>
+                </tr>
+            `;
+        }
+    }
+
+    // Acciones de la tabla
+    document.getElementById("lista-socios").addEventListener("click", async (e) => {
+
+        const botonHistorial = e.target.closest(".btn-historial");
+
+        if (botonHistorial) {
+            const fila = botonHistorial.closest("tr");
+            const siguiente = fila.nextElementSibling;
+
+            if (siguiente && siguiente.classList.contains("fila-historial")) {
+                siguiente.remove();
+                botonHistorial.querySelector("i").className = "bi bi-chevron-down small";
+            } else {
+                const snapshot = await getDocs(collection(db, "clientes"));
+                const documento = snapshot.docs.find(d => d.id === botonHistorial.dataset.id);
+
+                if (!documento) return;
+
+                fila.insertAdjacentHTML("afterend", generarHistorial(documento.data()));
+
+                botonHistorial.querySelector("i").className = "bi bi-chevron-up small";
+            }
+
+            return;
+        }
+
+        const botonPago = e.target.closest(".btn-pagado");
+
+        if (botonPago) {
+            const id = botonPago.dataset.id;
+
+            try {
+                const snapshot = await getDocs(collection(db, "clientes"));
+                const documento = snapshot.docs.find(d => d.id === id);
+
+                if (!documento) return;
+
+                const socio = documento.data();
+                const pendientes = obtenerPeriodosPendientes(socio);
+
+                if (pendientes.length === 0) {
+                    alert("Todavía no hay períodos anteriores disponibles para pagar.");
                     return;
                 }
 
-                querySnapshot.forEach((documento) => {
-                    const s = documento.data();
-                    const id = documento.id;
-                    const alDia = s.cuotaAlDia !== undefined ? s.cuotaAlDia : estaAlDia(s.fechaIngreso);
+                const periodo = pendientes[0];
 
-                    const estadoBadge = alDia
-                        ? '<span class="badge bg-success">AL DÍA</span>'
-                        : '<span class="badge bg-danger">VENCIDA</span>';
+                if (!confirm(`¿Confirmar el pago de ${nombreMes(periodo)} para ${socio.nombre}?`)) {
+                    return;
+                }
 
-                    const mensajeWa = alDia
-                        ? `Hola ${s.nombre || ''}, te escribimos desde AARMY.`
-                        : `Hola ${s.nombre || ''}, AARMY te recuerda que tu cuota ha vencido.`;
+                const pagados = socio.periodosPagados || [];
 
-                    const telefonoLimpio = (s.telefono || '').replace(/\D/g, '');
-                    const urlWa = "https://wa.me" + String.fromCharCode(47) + "549" + telefonoLimpio + "?text=" + encodeURIComponent(mensajeWa);
-                    const btnWhatsapp = '<a href="' + urlWa + '" target="_blank" class="btn btn-outline-success btn-sm" title="Enviar WhatsApp"><i class="bi bi-whatsapp"></i></a>';
-                    const tr = document.createElement("tr");
-                    tr.innerHTML = `
-                        <td class="fw-bold">${s.nombre || ''}</td>
-                        <td>${s.telefono || ''}</td>
-                        <td>${s.fechaIngreso || ''}</td>
-                        <td>$${s.montoAPagar || 0}</td>
-                        <td>${estadoBadge}</td>
-                        <td class="small text-secondary">${s.observaciones || ''}</td>
-                        <td class="text-center">
-                            <div class="btn-group">
-                                ${btnWhatsapp}
-                                <a href="formulario.html?id=${id}" class="btn btn-outline-warning btn-sm" title="Editar"><i class="bi bi-pencil"></i></a>
-                                <button class="btn btn-outline-danger btn-sm btn-eliminar" data-id="${id}" title="Eliminar"><i class="bi bi-trash"></i></button>
-                            </div>
-                        </td>
-                    `;
-                    tbody.appendChild(tr);
+                await updateDoc(doc(db, "clientes", id), {
+                    periodosPagados: [...pagados, periodo]
                 });
 
-                document.querySelectorAll(".btn-eliminar").forEach(btn => {
-                    btn.addEventListener("click", async () => {
-                        if (confirm("¿Eliminar socio de AARMY?")) {
-                            await deleteDoc(doc(db, "clientes", btn.dataset.id));
-                            cargarSocios();
-                        }
-                    });
-                });
+                alert(`Pago de ${nombreMes(periodo)} registrado correctamente.`);
+
+                await cargarSocios();
+
             } catch (error) {
-                console.error(error);
-                tbody.innerHTML = '<tr><td colspan="7" class="text-center text-danger py-4">Error al conectar con Firebase.</td></tr>';
+                console.error("Error al registrar pago:", error);
+                alert("No se pudo registrar el pago.");
             }
+
+            return;
         }
 
-        cargarSocios();
-    </script>
+        const botonEliminar = e.target.closest(".btn-eliminar");
+
+        if (botonEliminar) {
+            if (confirm("¿Eliminar socio de AARMY?")) {
+                try {
+                    await deleteDoc(doc(db, "clientes", botonEliminar.dataset.id));
+                    await cargarSocios();
+                } catch (error) {
+                    console.error(error);
+                    alert("No se pudo eliminar el socio.");
+                }
+            }
+        }
+    });
+
+    cargarSocios();
+</script>
+
 </body>
 </html>

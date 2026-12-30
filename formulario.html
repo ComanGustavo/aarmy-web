@@ -86,10 +86,8 @@
                         </div>
                         <div class="col-md-4 mb-3">
                             <label class="form-label">Estado de Cuota</label>
-                            <select id="cuotaAlDia" class="form-select">
-                                <option value="true">Al día</option>
-                                <option value="false">Vencida</option>
-                            </select>
+                            <input type="text" class="form-control"
+                                value="AL DÍA" readonly>
                         </div>
                         <div class="col-12 mb-4">
                             <label class="form-label">Observaciones Médicas / Salud</label>
@@ -105,36 +103,138 @@
         </div>
     </div>
 
-    <script type="module">
-        import { db } from './conexion.js';
-        import { collection, addDoc } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
-        const form = document.getElementById('form-socio');
+<script type="module">
+    import { db } from './conexion.js';
+    import {
+        collection,
+        addDoc,
+        doc,
+        getDoc,
+        updateDoc
+    } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
-        form.addEventListener('submit', async (e) => {
-            e.preventDefault();
+    const form = document.getElementById('form-socio');
+    const socioId = document.getElementById('socio-id');
 
-            // Capturamos los datos
-            const nuevoSocio = {
-                nombre: document.getElementById('nombre').value,
-                telefono: document.getElementById('telefono').value,
-                fechaIngreso: document.getElementById('fechaIngreso').value,
-                montoAPagar: document.getElementById('montoAPagar').value,
-                cuotaAlDia: document.getElementById('cuotaAlDia').value === "true",
-                observaciones: document.getElementById('observaciones').value,
-                fechaCreacion: new Date().toISOString()
+    // Detectar si estamos editando un socio
+    const parametros = new URLSearchParams(window.location.search);
+    const id = parametros.get('id');
+
+    // Cargar datos existentes
+    async function cargarSocio() {
+        if (!id) return;
+
+        try {
+            const referencia = doc(db, "clientes", id);
+            const resultado = await getDoc(referencia);
+
+            if (!resultado.exists()) {
+                alert("No se encontró el socio.");
+                window.location.href = "socios.html";
+                return;
+            }
+
+            const socio = resultado.data();
+
+            socioId.value = id;
+
+            document.getElementById('nombre').value = socio.nombre || '';
+            document.getElementById('telefono').value = socio.telefono || '';
+            document.getElementById('fechaIngreso').value = socio.fechaIngreso || '';
+            document.getElementById('montoAPagar').value = socio.montoAPagar || '';
+            document.getElementById('observaciones').value = socio.observaciones || '';
+
+            document.querySelector('#form-socio button[type="submit"]').textContent =
+                "ACTUALIZAR DATOS";
+
+        } catch (error) {
+            console.error("Error al cargar socio:", error);
+            alert("No se pudieron cargar los datos del socio.");
+        }
+    }
+
+    cargarSocio();
+
+    // Guardar socio nuevo o actualizar existente
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+
+        const fechaIngreso = document.getElementById('fechaIngreso').value;
+
+        if (!fechaIngreso) {
+            alert("Ingresá una fecha de ingreso.");
+            return;
+        }
+
+        const datosSocio = {
+            nombre: document.getElementById('nombre').value.trim(),
+            telefono: document.getElementById('telefono').value.trim(),
+            fechaIngreso: fechaIngreso,
+            montoAPagar: document.getElementById('montoAPagar').value,
+            observaciones: document.getElementById('observaciones').value
+        };
+
+        try {
+            if (socioId.value) {
+
+            const referencia = doc(db, "clientes", socioId.value);
+
+            // Recuperar los datos actuales para conservar los pagos
+            const resultado = await getDoc(referencia);
+
+            if (!resultado.exists()) {
+                alert("No se encontró el socio.");
+                return;
+            }
+
+            const socioActual = resultado.data();
+
+            const pagos = Array.isArray(socioActual.periodosPagados)
+                ? socioActual.periodosPagados
+                : [];
+
+            const actualizacion = {
+                ...datosSocio
             };
 
-            try {
-                // Guardamos en la colección "clientes" de Firestore
-                await addDoc(collection(db, "clientes"), nuevoSocio);
-                alert("Socio guardado con éxito en la nube");
-                window.location.href = "socios.html"; // Redirige a la lista
-            } catch (error) {
-                console.error("Error al guardar:", error);
-                alert("Hubo un error al conectar con Firebase");
+            // Si todavía no tiene pagos, adaptar el inicio
+            // del control al mes de la nueva fecha de ingreso.
+            if (pagos.length === 0) {
+                actualizacion.periodoInicioControl = fechaIngreso.substring(0, 7);
             }
-        });
-    </script>
+
+            await updateDoc(referencia, actualizacion);
+
+            alert("Datos del socio actualizados correctamente.");
+
+            } else {
+
+                // Registrar un socio nuevo
+                const nuevoSocio = {
+                    ...datosSocio,
+                    periodoInicioControl: fechaIngreso.substring(0, 7),
+                    periodosPagados: [],
+                    cuotaAlDia: true,
+                    fechaCreacion: new Date().toISOString()
+                };
+
+                await addDoc(
+                    collection(db, "clientes"),
+                    nuevoSocio
+                );
+
+                alert("Socio guardado con éxito en la nube.");
+            }
+
+            window.location.href = "socios.html";
+
+        } catch (error) {
+            console.error("Error al guardar:", error);
+            alert("Hubo un error al guardar los datos.");
+        }
+    });
+</script>
+
 </body>
 </html>
